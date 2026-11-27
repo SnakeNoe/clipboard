@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' file: data:; style-src 'self'; script-src 'self'" />
+  <title>Clipboard Pro</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Collapsed state: the bubble -->
+  <button id="bubble" class="bubble" aria-label="Open Clipboard">
+    <span class="bubble-inner">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1.2"/><path d="M8 5H6.5A2.5 2.5 0 0 0 4 7.5v11A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-11A2.5 2.5 0 0 0 17.5 5H16"/></svg>
+    </span>
+  </button>
+
+  <!-- Expanded state: the panel -->
+  <div id="panel" class="panel">
+    <header id="header" class="header">
+      <div class="title"><span class="dot"></span>Clipboard</div>
+      <div class="header-btns">
+        <button id="btnKeepOpen" class="icon-btn" aria-label="Keep open" title="Keep open">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3H7l3-3z"/></svg>
+        </button>
+        <button id="btnQuit" class="icon-btn quit" aria-label="Quit Clipboard Pro" title="Quit Clipboard Pro">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="body">
+      <aside class="side">
+        <label class="search">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="search" type="text" placeholder="Search…" autocomplete="off" spellcheck="false" aria-label="Search" />
+        </label>
+        <div id="list" class="list"></div>
+      </aside>
+      <section class="detail">
+        <div class="detail-head">
+          <span id="tag" class="tag"></span>
+          <span id="meta" class="meta"></span>
+        </div>
+        <div id="content" class="content"></div>
+      </section>
+    </div>
+  </div>
+  <script src="renderer.js"></script>
+</body>
+</html>
