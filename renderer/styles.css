@@ -83,6 +83,7 @@ body.open .panel { opacity: 1; transform: none; pointer-events: auto; }
 .chip { width: 22px; height: 22px; flex: 0 0 auto; border-radius: 6px; display: flex; align-items: center; justify-content: center; }
 .chip.text { background: rgba(14,165,233,.16); color: var(--sky-light); }
 .chip.image { background: rgba(167,139,250,.16); color: var(--violet); }
+.chip.skipped { background: rgba(245,158,11,.16); color: #FBBF24; }
 .row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding-right: 14px; }
 .row-title { font-size: 11.5px; color: #C3CCD9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.sel .row-title { color: #F4F8FC; }
@@ -108,9 +109,12 @@ body.open .panel { opacity: 1; transform: none; pointer-events: auto; }
 .tag { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; letter-spacing: .8px; padding: 3px 6px; border-radius: 5px; }
 .tag.text { background: rgba(14,165,233,.16); color: var(--sky-light); }
 .tag.image { background: rgba(167,139,250,.16); color: var(--violet); }
+.tag.skipped { background: rgba(245,158,11,.16); color: #FBBF24; }
 .tag:empty { display: none; }
 .meta { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 12px 12px; }
 .content .text { font-size: 12px; line-height: 1.55; color: #DCE3EC; white-space: pre-wrap; word-break: break-word; user-select: text; }
 .content .text.mono { font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; }
+.content .note { margin-top: 8px; font-size: 11px; line-height: 1.5; color: var(--muted); }
+.content .note:first-child { margin-top: 0; }
 .content img { display: block; max-width: 100%; max-height: 220px; margin: 0 auto; border-radius: 8px; border: 1px solid #18212D; }

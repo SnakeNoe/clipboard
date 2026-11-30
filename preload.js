@@ -13,4 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   dragStart: () => ipcRenderer.send('drag-start'),
   dragEnd: () => ipcRenderer.invoke('drag-end'),
   requestFocus: (want) => ipcRenderer.invoke('request-focus', want),
+  // Diagnostics: the panel tells the main process it is alive and reports its own errors.
+  beat: (info) => ipcRenderer.send('panel-beat', info),
+  reportError: (info) => ipcRenderer.send('panel-error', info),
 });
