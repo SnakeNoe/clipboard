@@ -19,6 +19,7 @@ const bubble = $('#bubble');
 const panel = $('#panel');
 const header = $('#header');
 const list = $('#list');
+const detail = $('#detail');
 const search = $('#search');
 const btnKeepOpen = $('#btnKeepOpen');
 const btnQuit = $('#btnQuit');
@@ -37,6 +38,15 @@ let items = [];
 let selectedId = null;
 let copiedId = null;
 let copiedTimer = null;
+
+// Hover preview: pointing at a row shows it in the detail pane without
+// changing the real selection. It lasts while the pointer stays on the row or
+// moves into the detail pane; leaving both restores the selected item.
+let previewId = null;
+let previewInTimer = null;
+let previewOutTimer = null;
+const PREVIEW_IN_MS = 90;    // grace before a hovered row takes over the pane
+const PREVIEW_OUT_MS = 170;  // grace to cross from the row into the pane
 
 let isOpen = false;
 let keepOpen = false;   // pin button in the header
@@ -86,23 +96,33 @@ function renderList() {
 function renderListInner() {
   const shown = filtered();
   if (!shown.some((i) => i.id === selectedId)) selectedId = shown.length ? shown[0].id : null;
+  if (previewId !== null && !shown.some((i) => i.id === previewId)) previewId = null;
 
   list.textContent = '';
   if (!shown.length) {
     list.appendChild(el('div', 'empty')).textContent = search.value ? 'No matches' : 'Copy something and it shows up here';
   }
   for (const it of shown) {
-    const row = el('div', 'row' + (it.id === selectedId ? ' sel' : ''));
+    const row = el('div', 'row' + (it.id === selectedId ? ' sel' : '') + (it.id === previewId && it.id !== selectedId ? ' peek' : ''));
+    row._id = it.id;
+    row.addEventListener('mouseenter', () => hoverRow(it.id));
+    row.addEventListener('mouseleave', releasePreviewSoon);
 
     const main = el('button', 'row-main');
     main.appendChild(el('span', `chip ${it.type}`, ICONS[it.type]));
     const txt = el('span', 'row-text');
     const title = el('span', 'row-title');
+    const unread = it.type === 'skipped' && it.reason === 'unreadable';
+    const blocked = it.type === 'skipped' && it.reason === 'blocked';
     title.textContent = it.type === 'text' ? it.text.split('\n').find((l) => l.trim()) || it.text
-      : it.type === 'skipped' ? `Not kept · ${it.what}` : `Image ${it.size}`;
+      : blocked ? `Screenshot blocked · ${it.what}`
+      : it.type === 'skipped' ? (unread ? (it.announced ? 'Image could not be read' : 'Copy not recognised') : `Not kept · ${it.what}`)
+      : `Image ${it.size}`;
     const time = el('span', 'row-time' + (it.id === copiedId ? ' copied' : ''));
     time.textContent = it.id === copiedId ? 'Copied ✓'
-      : it.type === 'skipped' ? `too big (${it.MB} MB)` : timeAgo(it.ts);
+      : blocked ? 'marked "do not record"'
+      : it.type === 'skipped' ? (unread ? (it.announced ? 'unknown image format' : 'nothing could be stored') : `too big (${it.MB} MB)`)
+      : timeAgo(it.ts);
     txt.append(title, time);
     main.appendChild(txt);
     main.addEventListener('click', () => onPick(it));
@@ -128,17 +148,94 @@ function renderListInner() {
   renderDetail();
 }
 
+// The pane shows the hovered item while there is one, otherwise the selection.
+function shownId() {
+  return previewId !== null && items.some((i) => i.id === previewId) ? previewId : selectedId;
+}
+
+// A hovered row takes over the pane after a short grace period, so sweeping the
+// pointer down the list doesn't redraw the pane once per row.
+function hoverRow(id) {
+  clearTimeout(previewOutTimer);
+  clearTimeout(previewInTimer);
+  if (previewId === id) return;
+  previewInTimer = setTimeout(() => setPreview(id), PREVIEW_IN_MS);
+}
+
+function setPreview(id) {
+  clearTimeout(previewOutTimer);
+  if (previewId === id) return;
+  previewId = id;
+  paintPreview();
+}
+
+// Called when the pointer leaves a row or the pane: waits a moment, so moving
+// from one to the other keeps the preview alive.
+function releasePreviewSoon() {
+  clearTimeout(previewInTimer);
+  clearTimeout(previewOutTimer);
+  previewOutTimer = setTimeout(clearPreview, PREVIEW_OUT_MS);
+}
+
+function clearPreview() {
+  clearTimeout(previewInTimer);
+  clearTimeout(previewOutTimer);
+  if (previewId === null) return;
+  previewId = null;
+  paintPreview();
+}
+
+// Only the pane and the row outlines change, so the list is not rebuilt (that
+// would drop the pointer's own hover state mid-move).
+function paintPreview() {
+  const peeking = previewId !== null && previewId !== selectedId;
+  for (const row of list.children) {
+    if (row._id === undefined) continue;
+    row.classList.toggle('peek', peeking && row._id === previewId);
+  }
+  detail.classList.toggle('peeking', peeking);
+  renderDetail();
+}
+
 function renderDetail() {
-  const it = items.find((i) => i.id === selectedId);
+  const it = items.find((i) => i.id === shownId());
   const tag = $('#tag');
   const meta = $('#meta');
   const content = $('#content');
+  detail.classList.toggle('peeking', previewId !== null && previewId !== selectedId && !!it);
   content.textContent = '';
   if (!it) { tag.textContent = ''; meta.textContent = ''; return; }
 
+  const unread = it.type === 'skipped' && it.reason === 'unreadable';
+  const blocked = it.type === 'skipped' && it.reason === 'blocked';
   tag.className = `tag ${it.type}`;
-  tag.textContent = it.type === 'skipped' ? 'NOT KEPT' : it.type.toUpperCase();
-  if (it.type === 'skipped') {
+  tag.textContent = it.type === 'skipped' ? (blocked ? 'BLOCKED' : unread ? 'NOT READ' : 'NOT KEPT') : it.type.toUpperCase();
+  if (blocked) {
+    meta.textContent = `${it.what} · ${timeAgo(it.ts)}`;
+    const n = el('div', 'note');
+    n.textContent = 'The app that copied this image stamped it "do not record", so it was not stored.'
+      + ' Snipping Tool does that with every screenshot.';
+    content.appendChild(n);
+    const h = el('div', 'note');
+    h.textContent = 'To keep them anyway: tray icon → "Keep screenshots marked “do not record”".'
+      + ' Copies from password managers are never kept, whatever that setting says.';
+    content.appendChild(h);
+  } else if (unread) {
+    meta.textContent = timeAgo(it.ts);
+    const n = el('div', 'note');
+    n.textContent = it.announced
+      ? 'Windows said there was an image here, but it could not be read, so nothing was stored.'
+        + ' It is still in the Windows clipboard until you copy something else — pasting it elsewhere still works.'
+      : 'Something was copied, but it was neither text nor anything that could be read as an image,'
+        + ' so nothing was stored. It is still in the Windows clipboard until you copy something else.';
+    content.appendChild(n);
+    const f = el('div', 'note');
+    f.textContent = `Clipboard formats offered: ${it.what}.`;
+    content.appendChild(f);
+    const h = el('div', 'note');
+    h.textContent = 'Tray icon → "Why was my copy not kept?" writes the full details to a file and opens it.';
+    content.appendChild(h);
+  } else if (it.type === 'skipped') {
     meta.textContent = `${it.MB} MB · limit ${it.capMB} MB · ${timeAgo(it.ts)}`;
     const n = el('div', 'note');
     n.textContent = `This copy (${it.what}) was too big to keep in memory`
@@ -158,16 +255,26 @@ function renderDetail() {
     }
   } else {
     meta.textContent = `${it.size} · ${timeAgo(it.ts)}`;
-    const img = document.createElement('img');
-    img.src = it.url;
-    img.alt = 'Copied image';
-    content.appendChild(img);
+    if (it.url) {
+      const img = document.createElement('img');
+      img.src = it.url;
+      img.alt = 'Copied image';
+      content.appendChild(img);
+    } else {
+      // The image is kept; only its preview failed to build.
+      const n = el('div', 'note');
+      n.textContent = 'No preview could be built for this image, but it was kept: clicking still copies it.';
+      content.appendChild(n);
+    }
   }
 }
 
 // Single click = copy to clipboard. The item keeps its place in the list.
 function onPick(it) {
-  selectedId = it.id;
+  selectedId = it.id;          // a click makes the hovered item the real selection
+  clearTimeout(previewInTimer);
+  clearTimeout(previewOutTimer);
+  previewId = null;
   if (it.type === 'skipped') { renderList(); return; } // nothing was kept
   copiedId = it.id;
   window.api.copyItem(it.id);
@@ -195,6 +302,7 @@ function closePanel() {
   if (!isOpen) return;
   isOpen = false;
   held = false;
+  clearPreview();
   document.body.classList.remove('open');
   if (document.activeElement === search) search.blur();
   clearTimeout(collapseTimer);
@@ -212,7 +320,13 @@ function closeSoon() {
 }
 
 document.documentElement.addEventListener('mouseenter', () => { clearTimeout(closeTimer); held = false; });
-document.documentElement.addEventListener('mouseleave', () => { if (isOpen) closeSoon(); });
+document.documentElement.addEventListener('mouseleave', () => { clearPreview(); if (isOpen) closeSoon(); });
+
+// Moving onto the pane keeps the hovered item there, so long text can be read
+// and scrolled; leaving the pane gives it back to the selected item.
+detail.addEventListener('mouseenter', () => clearTimeout(previewOutTimer));
+detail.addEventListener('mouseleave', releasePreviewSoon);
+list.addEventListener('mouseleave', releasePreviewSoon);
 
 bubble.addEventListener('pointerenter', () => {
   if (dragging) return;
@@ -269,11 +383,13 @@ window.api.onToggle(() => {
   else { held = true; openPanel(); }
 });
 
-setInterval(() => { if (isOpen) renderList(); }, 60000); // refresh "x min ago"
+// Refresh "x min ago", but not while an item is being previewed: redrawing the
+// pane would throw away the reading position in a long text.
+setInterval(() => { if (isOpen && previewId === null) renderList(); }, 60000);
 
 // "I'm alive" signal. If these stop arriving, the main process records that the
 // panel's code froze even though the window still looks fine.
-const diagState = () => ({ items: items.length, isOpen, keepOpen, held, dragging, renderErrors });
+const diagState = () => ({ items: items.length, isOpen, keepOpen, held, dragging, previewing: previewId !== null, renderErrors });
 const beat = () => {
   try {
     window.__diag = diagState();

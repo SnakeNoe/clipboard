@@ -7,7 +7,12 @@ Built with Electron and Node.js.
 - Keeps the **30 most recent** items you copy (text and images). Duplicates are never added twice.
 - The history lives **in memory only**: it disappears when you quit the app or turn off the PC.
 - Hard memory ceilings, for PCs with little RAM: see *Memory limits* below.
-- Ignores copies that password managers (and Windows) mark as private.
+- Ignores copies that password managers mark as private (`ExcludeClipboardContentFromMonitorProcessing`,
+  `Clipboard Viewer Ignore`): always, text or image.
+- Windows' own `CanIncludeInClipboardHistory = 0` ("do not record") is treated as weaker, because
+  Snipping Tool stamps it on **every** screenshot. An image carrying only that mark is kept; text
+  carrying it never is. To obey the mark for images too, set `"keepMarkedImages": false` in
+  `%APPDATA%\Clipboard Pro\settings.json` and restart the app.
 - Pin items to keep them on top; pinned items are never removed automatically and don't count toward the 30.
 - Search, one-click copy, drag the bubble anywhere; the position is remembered.
 - Global hotkey **Ctrl+Shift+V**, tray icon menu, optional start with Windows.
@@ -18,8 +23,11 @@ Built with Electron and Node.js.
 - **Hover an item** to reveal ☆ (pin) and ✕ (remove).
 - **Drag** the bubble, or the panel header, to move it.
 - Panel header: the **pin button** keeps the panel open, the **power button** quits the app.
-- Tray icon menu: open/close, reset position, start with Windows, clear history, save diagnostic report,
-  check why the bubble is not visible, repair window, open log folder, quit.
+- **Left-click the tray icon** to open or close the panel. Its menu (right-click) holds only
+  reset position, start with Windows, clear history and quit.
+- The bubble reclaims the top of the z-order every 10 s, and after waking, unlocking or a display
+  change. Windows silently demotes always-on-top windows (a full-screen app is enough), which used
+  to leave the bubble stuck behind other windows looking like it had closed.
 
 ## Run from source
 Requires [Node.js LTS](https://nodejs.org).
@@ -39,6 +47,15 @@ npm run dist
 
 The installer is created in `dist/` as `Clipboard Pro Setup <version>.exe`.
 The installer is **not** committed to git (see `.gitignore`); rebuild it whenever you need it.
+
+**If the build fails with `Cannot create symbolic link ... winCodeSign ... libssl.dylib`:**
+electron-builder unpacks its signing tools, and that archive contains macOS symlinks, which Windows
+only lets privileged accounts create. Those same tools are what write `assets/icon.ico` into the
+`.exe`, so the build stops instead of producing an app with Electron's default icon. Either turn on
+**Settings → System → For developers → Developer Mode**, or run `build.bat` **as administrator**.
+It only has to succeed once — the tools stay in `%LOCALAPPDATA%\electron-builder\Cache`. If it keeps
+failing after that, delete that `winCodeSign` cache folder (a half-extracted copy is never retried
+cleanly) and build again.
 
 ## Releasing a new version
 1. Change `version` in `package.json`.
@@ -78,8 +95,8 @@ The history is in RAM, so it is capped on purpose. Nothing here is written to di
 The app does not try to repair itself: when something breaks it leaves a trail and stays broken,
 so the cause can be found instead of hidden.
 
-Everything lives in `%APPDATA%\Clipboard Pro\logs\`. The tray menu has **Save diagnostic report**
-(one text file with everything, ready to send) and **Open log folder**.
+Everything lives in `%APPDATA%\Clipboard Pro\logs\`. Reports are written on their own, when something
+goes wrong; since 1.3.0 the tray menu no longer has entries for them.
 
 - **`clipboard-pro.log`** — rotated at 4 MB, one `.old` copy kept. It records startup (versions, RAM, GPU
   status), normal quit, every way the window or a helper process can die, errors thrown inside the panel,
@@ -87,7 +104,7 @@ Everything lives in `%APPDATA%\Clipboard Pro\logs\`. The tray menu has **Save di
   (kind and size only), and a status line every 5 minutes with memory per process, memory growth since
   startup, peak memory and history size. Clipboard contents are never written.
 - **`report-<date>.txt`** — system info, current state, displays, crash dumps, the previous session and the
-  last 400 log lines. Written on demand from the tray, when the previous run ended badly, and when the app
+  last 400 log lines. Written when the previous run ended badly, and when the app
   is relaunched while broken. A `report-<date>-node.json` next to it adds native stacks and handle counts.
 - **Native crash dumps** (`.dmp`) are collected locally by Electron's crash reporter and never uploaded.
 - **Unexpected exit report:** a "still alive" signal is written to `session.json` every 30 s. If the previous
@@ -103,11 +120,9 @@ Everything lives in `%APPDATA%\Clipboard Pro\logs\`. The tray menu has **Save di
   and still paint nothing at all. So the app can now capture its own window pixels (`capturePage`) and count how
   many are actually painted, ask the panel what it thinks its own state is (body classes, bubble opacity and
   rectangle), and record which display the window is on and at what scale. A window that paints nothing is
-  reported as `ANOMALY window-blank`. This runs from the tray (**Check why the bubble is not visible**),
-  whenever the app is launched again, and whenever the window reports itself invisible.
+  reported as `ANOMALY window-blank`. This runs whenever the app is launched again, and whenever the
+  window reports itself invisible.
 - **Display layout** is logged at startup, together with the saved bubble position, and whenever the bubble moves.
-- **Repair window (keeps its position)** in the tray rebuilds the window without moving the bubble, for when
-  you want it back without the Task Manager. It is logged as a user-requested repair; nothing repairs itself.
 - **The panel watches its own invisible state:** the `busy` class that hides the bubble while the panel opens
   used to be able to stay behind if that sequence was interrupted, leaving the window present and visible but
   with nothing drawn and no mouse response. The panel now notices that within 3 s, reports it to the log, and
@@ -127,7 +142,8 @@ memory ceilings doing their job rather than a fault.
 main.js             Electron main process: clipboard watcher, history, window, tray, settings
 preload.js          Bridge between the main process and the panel
 renderer/           Panel UI (index.html, renderer.js, styles.css)
-assets/             Icons
+assets/             Icons (icon.ico is embedded in the .exe, so Windows shows it)
+build/installer.nsh Extra installer steps: clears the old desktop shortcut and the autostart entry
 build.bat           Installs dependencies and builds the installer
 ```
 

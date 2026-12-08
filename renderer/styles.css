@@ -21,18 +21,55 @@ button { font-family: inherit; border: none; background: transparent; color: inh
 /* ---------- Bubble ---------- */
 .bubble {
   position: absolute; right: 10px; bottom: 10px; width: 44px; height: 44px; padding: 2px;
-  border-radius: 50%; cursor: grab;
-  background: linear-gradient(140deg, #38BDF8 0%, #0EA5E9 45%, #8B5CF6 100%);
+  border-radius: 50%; cursor: grab; overflow: hidden; isolation: isolate;
+  background: #0B1018;
   box-shadow: 0 0 0 1px rgba(0,0,0,.6), 0 3px 8px rgba(0,0,0,.5), 0 0 8px rgba(14,165,233,.35);
   transition: opacity .16s ease, transform .22s var(--ease);
 }
+
+/* The live ring. Two layers turning at different speeds, one of them backwards:
+   the colours never line up the same way twice, so the mix keeps shifting
+   instead of looking like a spinning wheel. Both are transforms, which the GPU
+   composites on its own — no repainting while it turns. */
+.bubble::before, .bubble::after { content: ''; position: absolute; inset: -32%; z-index: 0; }
+.bubble::before {
+  background: conic-gradient(from 0deg,
+    #38BDF8 0deg, #22D3EE 50deg, #2DD4BF 95deg, #0EA5E9 145deg,
+    #6366F1 200deg, #A78BFA 250deg, #E879F9 300deg, #38BDF8 360deg);
+  animation: bubble-spin 7.5s linear infinite;
+}
+.bubble::after {
+  background: conic-gradient(from 120deg,
+    transparent 0deg, rgba(255,255,255,.60) 40deg, transparent 110deg,
+    rgba(14,165,233,.55) 190deg, transparent 260deg, rgba(232,121,249,.45) 310deg, transparent 360deg);
+  mix-blend-mode: screen; opacity: .85;
+  animation: bubble-spin 11s linear infinite reverse;
+}
+@keyframes bubble-spin { to { transform: rotate(360deg); } }
+
 .bubble:hover { transform: scale(1.06); }
+.bubble:hover::before { animation-duration: 2.6s; }   /* it wakes up under the pointer */
+.bubble:hover::after { animation-duration: 4s; }
 .bubble:active { cursor: grabbing; }
 .bubble-inner {
+  position: relative; z-index: 1;
   width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
   background: var(--bg); color: var(--sky-light); box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+  animation: icon-hue 9s ease-in-out infinite;
 }
+@keyframes icon-hue {
+  0%, 100% { color: #38BDF8; }
+  35%      { color: #67E8F9; }
+  70%      { color: #C4B5FD; }
+}
+
+/* Hidden bubble = no reason to keep the compositor busy. */
 body.busy .bubble { opacity: 0; transition: none; pointer-events: none; }
+body.busy .bubble::before, body.busy .bubble::after, body.busy .bubble-inner { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble::before, .bubble::after, .bubble-inner, .dot { animation: none; }
+}
 
 /* ---------- Panel ---------- */
 .panel {
@@ -52,7 +89,12 @@ body.open .panel { opacity: 1; transform: none; pointer-events: auto; }
 }
 .header:active { cursor: grabbing; }
 .title { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: linear-gradient(140deg, #38BDF8, #8B5CF6); }
+/* Same idea as the bubble, small: the header dot keeps the family look. */
+.dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: conic-gradient(from 0deg, #38BDF8, #22D3EE, #6366F1, #E879F9, #38BDF8);
+  animation: bubble-spin 6s linear infinite;
+}
 .icon-btn { width: 26px; height: 26px; border-radius: 7px; display: flex; align-items: center; justify-content: center; color: var(--muted); transition: background .12s, color .12s; }
 .icon-btn:hover { background: #141B25; color: var(--text); }
 .header-btns { display: flex; align-items: center; gap: 2px; }
@@ -76,9 +118,12 @@ body.open .panel { opacity: 1; transform: none; pointer-events: auto; }
 .list::-webkit-scrollbar, .content::-webkit-scrollbar { width: 5px; }
 .list::-webkit-scrollbar-thumb, .content::-webkit-scrollbar-thumb { background: #1F2937; border-radius: 3px; }
 
-.row { position: relative; flex: 0 0 auto; border-radius: 7px; transition: background .12s ease; }
+.row { position: relative; flex: 0 0 auto; border-radius: 7px; transition: background .12s ease, box-shadow .12s ease; }
 .row:hover { background: #121821; }
 .row.sel { background: rgba(14,165,233,.16); }
+/* Hovered row borrowing the preview pane: marked, but not the real selection. */
+.row.peek { background: #141C27; box-shadow: inset 0 0 0 1px rgba(14,165,233,.38); }
+.row.peek .row-title { color: #EAF2FA; }
 .row-main { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 7px; text-align: left; }
 .chip { width: 22px; height: 22px; flex: 0 0 auto; border-radius: 6px; display: flex; align-items: center; justify-content: center; }
 .chip.text { background: rgba(14,165,233,.16); color: var(--sky-light); }
@@ -105,13 +150,23 @@ body.open .panel { opacity: 1; transform: none; pointer-events: auto; }
 
 /* ---------- Detail ---------- */
 .detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.detail-head { padding: 10px 12px 8px; display: flex; align-items: center; gap: 7px; min-width: 0; }
+.detail-head { position: relative; padding: 10px 12px 8px; display: flex; align-items: center; gap: 7px; min-width: 0; }
 .tag { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; letter-spacing: .8px; padding: 3px 6px; border-radius: 5px; }
 .tag.text { background: rgba(14,165,233,.16); color: var(--sky-light); }
 .tag.image { background: rgba(167,139,250,.16); color: var(--violet); }
 .tag.skipped { background: rgba(245,158,11,.16); color: #FBBF24; }
 .tag:empty { display: none; }
 .meta { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Preview (hover) state of the pane */
+.peek-flag {
+  position: absolute; right: 12px; top: 9px; font-size: 8.5px; font-weight: 600; letter-spacing: .7px;
+  padding: 2px 5px; border-radius: 4px; color: var(--sky-light); background: rgba(10,14,20,.92);
+  border: 1px dashed rgba(14,165,233,.45); opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+.detail.peeking .peek-flag { opacity: 1; }
+.detail.peeking .meta { padding-right: 64px; }
+.detail.peeking { background: linear-gradient(180deg, rgba(14,165,233,.055), transparent 62px); }
 .content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 12px 12px; }
 .content .text { font-size: 12px; line-height: 1.55; color: #DCE3EC; white-space: pre-wrap; word-break: break-word; user-select: text; }
 .content .text.mono { font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; }

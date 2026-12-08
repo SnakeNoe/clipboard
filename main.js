@@ -28,6 +28,7 @@ const MARGIN = 10;   // transparent margin around content (room for shadows)
 const PANEL_W = 440;
 const PANEL_H = 290;
 const POLL_MS = 500;
+const ON_TOP_MS = 10 * 1000; // how often the bubble claims the top of the z-order again
 
 // ---------- History limits ----------
 // This PC has little RAM, so the history has hard ceilings: per item, in total,
@@ -76,6 +77,11 @@ const DEFAULT_SETTINGS = {
   hotkey: 'CommandOrControl+Shift+V',
   startWithWindows: true,
   anchor: null, // bottom-right corner of the bubble, in screen coordinates
+  // Snipping Tool stamps its screenshots "do not record" (see HISTORY_FLAG).
+  // Honouring that makes the app useless for the thing it is most wanted for,
+  // so images carrying only that mark are kept. Text never is, and the
+  // password-manager marks are always obeyed, for images too.
+  keepMarkedImages: true,
 };
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -306,16 +312,6 @@ async function diagnoseWindow(reason, level = 'ERROR') {
 }
 
 // Rebuild the window without moving the bubble. Only ever done when the user asks.
-function rebuildWindow(reason) {
-  log('ERROR', 'USER-REQUESTED REPAIR: rebuilding the window', { reason, window: windowState(), anchor: settings.anchor });
-  const old = win;
-  win = null;
-  expanded = false;
-  if (drag) { clearInterval(drag.timer); drag = null; }
-  try { if (old && !old.isDestroyed()) old.destroy(); } catch (e) { log('WARN', 'could not destroy the old window', { err: e }); }
-  createWindow();
-  notify('Ventana reconstruida. La posición de la burbuja no cambió.');
-}
 
 function crashDumpList() {
   try {
@@ -446,7 +442,7 @@ function skippedItem(hash, kind, what, bytes, cap) {
     kind, what, MB: Number((bytes / 1048576).toFixed(1)), capMB: Number((cap / 1048576).toFixed(2)), lowRam: lowRamMode,
   });
   return {
-    id: crypto.randomUUID(), type: 'skipped', kind, hash, pinned: false, ts: Date.now(),
+    id: crypto.randomUUID(), type: 'skipped', reason: 'too-big', kind, hash, pinned: false, ts: Date.now(),
     what, MB: Number((bytes / 1048576).toFixed(1)), capMB: Number((cap / 1048576).toFixed(2)),
     lowRam: lowRamMode,
   };
@@ -476,6 +472,8 @@ function serializeItem(i) {
     out.truncated = i.text.length > PREVIEW_CHARS;
     out.text = out.truncated ? i.text.slice(0, PREVIEW_CHARS) : i.text;
   } else if (i.type === 'skipped') {
+    out.reason = i.reason || 'too-big';
+    out.announced = !!i.announced;
     out.kind = i.kind; out.what = i.what; out.MB = i.MB; out.capMB = i.capMB; out.lowRam = i.lowRam;
   } else {
     out.url = i.thumb; out.size = i.size; out.name = 'Image';
@@ -534,25 +532,87 @@ const EXCLUDE_FORMATS = [
   'ExcludeClipboardContentFromMonitorProcessing', // KeePass, 1Password, Bitwarden, ...
   'Clipboard Viewer Ignore',                      // older convention, some password managers
 ];
-const ZERO_MEANS_EXCLUDE = [
-  'CanIncludeInClipboardHistory',  // Windows clipboard history flag (DWORD 0 = do not record)
-  'CanUploadToCloudClipboard',     // Windows cloud clipboard flag (DWORD 0 = private)
-];
+// Windows' own flag for "do not record this copy". Only the clipboard-history
+// one says that.
+//
+// 'CanUploadToCloudClipboard' was honoured here too, and that was the bug:
+// it only means "do not sync this to the user's other devices". The cloud
+// clipboard caps at a few MB, so apps set it to 0 on anything large — a
+// screenshot above all. Snipping Tool captures were being dropped by that flag,
+// silently: no entry in the list, and nothing in the log either.
+const HISTORY_FLAG = 'CanIncludeInClipboardHistory'; // DWORD 0 = do not record
 
-function clipboardIsSensitive() {
+// Windows does not have one single name for "there is an image here". Chromium
+// reports a plain bitmap (CF_DIB / CF_DIBV5, what Snipping Tool, Paint, Office
+// and many capture tools leave behind) under names that do not always start
+// with "image/". Trusting that prefix alone made whole screenshots disappear
+// without a trace, so the names below are accepted too — and when nothing on
+// the clipboard reads as text, the image is attempted anyway, whatever Windows
+// decided to call the format.
+const IMAGE_FORMAT_NAMES = new Set([
+  'png', 'bitmap', 'bmp', 'dib', 'dibv5', 'jpeg', 'jpg', 'gif', 'tiff', 'tif',
+  'cf_bitmap', 'cf_dib', 'cf_dibv5', 'image',
+]);
+const looksLikeImageFormat = (f) => {
+  const s = String(f).toLowerCase().trim();
+  return s.startsWith('image/') || IMAGE_FORMAT_NAMES.has(s);
+};
+
+// Something was copied, the app could not turn it into an entry, and silence is
+// the very bug this guards against: it goes to the log, and a visible row says
+// so in the panel, so a screenshot that did not make it is never a mystery.
+let unreadableKey = null;   // the clipboard we already gave up on
+
+// Copying files in Explorer is not a failed capture: it is the one case where
+// nothing to keep is the right answer, so it stays out of the list.
+const FILE_DROP_FORMATS = new Set([
+  'text/uri-list', 'filename', 'filenamew', 'cf_hdrop', 'files',
+  'filegroupdescriptor', 'filegroupdescriptorw', 'filecontents',
+]);
+const isFileDrop = (formats) => formats.some((f) => FILE_DROP_FORMATS.has(String(f).toLowerCase()));
+
+function noteUnreadable(formats, hinted) {
+  if (!formats.length) return;
+  const sig = formats.join('|');
+  if (sig === unreadableKey) return;       // already said so for this clipboard
+  unreadableKey = sig;
+  log(hinted ? 'WARN' : 'INFO',
+    hinted ? 'an image was on the clipboard but could not be read'
+           : 'copy ignored: neither text nor a readable image',
+    { formats });
+  if (!hinted && isFileDrop(formats)) return;
+  const hash = 'unread:' + sha(sig);
+  addOrBump(hash, () => ({
+    id: crypto.randomUUID(), type: 'skipped', reason: 'unreadable', kind: 'image', hash,
+    announced: hinted, pinned: false, ts: Date.now(),
+    what: formats.join(', ').slice(0, 160) || 'unknown format',
+  }));
+}
+
+// Never throws: a clipboard that cannot be read as an image is simply "no image".
+function readClipboardImage() {
+  try {
+    const img = clipboard.readImage();
+    return img && !img.isEmpty() ? img : null;
+  } catch (e) {
+    log('ERROR', 'reading the image from the clipboard failed', { err: e, formats: lastFormats });
+    return null;
+  }
+}
+
+// Returns the format that asked to be left alone, or null.
+function clipboardPrivacyMark() {
   for (const f of EXCLUDE_FORMATS) {
     try {
-      if (clipboard.has(f)) return true;
-      if (clipboard.readBuffer(f).length > 0) return true;
+      if (clipboard.has(f)) return f;
+      if (clipboard.readBuffer(f).length > 0) return f;
     } catch {}
   }
-  for (const f of ZERO_MEANS_EXCLUDE) {
-    try {
-      const buf = clipboard.readBuffer(f);
-      if (buf.length >= 4 && buf.readUInt32LE(0) === 0) return true;
-    } catch {}
-  }
-  return false;
+  try {
+    const buf = clipboard.readBuffer(HISTORY_FLAG);
+    if (buf.length >= 4 && buf.readUInt32LE(0) === 0) return HISTORY_FLAG;
+  } catch {}
+  return null;
 }
 
 function pollClipboardInner() {
@@ -562,10 +622,9 @@ function pollClipboardInner() {
   let img = null;
   let text = null;
 
-  if (formats.some((f) => f.startsWith('image/'))) {
-    img = clipboard.readImage();
-    if (img.isEmpty()) img = null; else key = imageKey(img);
-  }
+  const hinted = formats.some(looksLikeImageFormat);
+  if (hinted) img = readClipboardImage();
+
   if (!img) {
     text = clipboard.readText();
     // While something enormous sits on the clipboard, read it less often.
@@ -577,33 +636,97 @@ function pollClipboardInner() {
                        : 'clipboard back to a normal size: watcher back to normal speed',
         { chars: text ? text.length : 0, everyMs: pollEveryMs });
     }
-    if (!text || !text.trim()) return;
-    key = textKey(text);
-  } else if (pollEveryMs !== POLL_MS) {
-    pollEveryMs = POLL_MS;
+    if (!text || !text.trim()) {
+      text = null;
+      // Nothing readable as text, and no format name promised an image. Ask for
+      // the image anyway: that is how a screenshot whose format Windows spells
+      // in its own way still gets in, instead of vanishing.
+      if (!hinted && formats.length) img = readClipboardImage();
+      if (!img) { noteUnreadable(formats, hinted); return; }
+    }
   }
+
+  if (img) {
+    try {
+      key = imageKey(img);
+    } catch (e) {
+      log('ERROR', 'fingerprinting the clipboard image failed', { err: e, formats });
+      img = null;
+    }
+    if (img && pollEveryMs !== POLL_MS) pollEveryMs = POLL_MS;
+  }
+  if (!img) {
+    if (!text) { noteUnreadable(formats, true); return; }
+    key = textKey(text);
+  }
+
+  unreadableKey = null; // this clipboard did read; a later failure is news again
   if (key === lastKey) return;
   lastKey = key;
   if (Date.now() < suppressUntil) return; // we wrote this ourselves
-  if (clipboardIsSensitive()) return;     // marked as private by a password manager
+  // Someone asked for this copy to be left alone. Who asked, and with which
+  // mark, decides what that is worth here.
+  //
+  // The two password-manager marks mean a secret: always obeyed, text or image.
+  // Windows' own "do not record" flag is weaker — Snipping Tool sets it on
+  // every screenshot — so for an image, and only an image, it gives way to the
+  // setting. Passwords and one-time codes are copied as text, and text keeps
+  // obeying every mark.
+  //
+  // Either way it goes to the log; the content never does, only the flag and
+  // the kind of copy.
+  const privacyMark = clipboardPrivacyMark();
+  if (privacyMark) {
+    const fromPasswordManager = privacyMark !== HISTORY_FLAG;
+    const keepAnyway = !!img && !fromPasswordManager && settings.keepMarkedImages;
+    if (!keepAnyway) {
+      log('INFO', 'copy skipped: marked as private', { flag: privacyMark, kind: img ? 'image' : 'text', formats });
+      // An image the user can choose to keep: say so, with the switch to flip.
+      if (img && !fromPasswordManager) {
+        const d = img.getSize();
+        const hash = 'blocked:' + key;
+        addOrBump(hash, () => ({
+          id: crypto.randomUUID(), type: 'skipped', reason: 'blocked', kind: 'image', hash,
+          pinned: false, ts: Date.now(), what: `${d.width}×${d.height}`,
+        }));
+      }
+      return;
+    }
+    log('INFO', 'image kept even though it asks not to be recorded', { flag: privacyMark, formats });
+  }
 
   captures++;
   checkRam();
   const lim = limits();
 
   if (img) {
-    const png = img.toPNG();
-    const hash = 'img:' + sha(png);
+    let png, thumb;
     const { width, height } = img.getSize();
+    try {
+      png = img.toPNG();
+      if (!png || !png.length) throw new Error('toPNG returned nothing');
+    } catch (e) {
+      log('ERROR', 'the clipboard image could not be encoded', { err: e, size: `${width}×${height}`, formats });
+      noteUnreadable(formats, true);
+      return;
+    }
+    const hash = 'img:' + sha(png);
     const bytes = png.length;
     if (bytes > lim.image) {
       addOrBump(hash, () => skippedItem(hash, 'image', `${width}×${height}`, bytes, lim.image));
       return;
     }
+    // A failed thumbnail is not worth losing the image over: keep it, show no preview.
+    try {
+      thumb = makeThumb(img);
+    } catch (e) {
+      thumb = '';
+      log('WARN', 'the image preview could not be built; the image itself was kept', { err: e, size: `${width}×${height}` });
+    }
     // Breadcrumb: a big image is the most likely thing to strain memory.
     log('INFO', 'captured image', { size: `${width}×${height}`, pngKB: Math.round(bytes / 1024), formats });
     addOrBump(hash, () => ({
-      id: crypto.randomUUID(), type: 'image', png, thumb: makeThumb(img), hash,
+      id: crypto.randomUUID(), type: 'image', png, thumb, hash,
       size: `${width}×${height}`, pinned: false, ts: Date.now(),
     }));
   } else {
@@ -700,13 +823,42 @@ function expandedLayout() {
 
 function applyBounds() {
   if (!win || win.isDestroyed()) return null;
+  let origin = null;
   if (expanded) {
-    const { bounds, origin } = expandedLayout();
-    win.setBounds(bounds);
-    return origin;
+    const layout = expandedLayout();
+    win.setBounds(layout.bounds);
+    origin = layout.origin;
+  } else {
+    win.setBounds(collapsedBounds());
   }
-  win.setBounds(collapsedBounds());
-  return null;
+  keepOnTop('bounds changed');
+  return origin;
+}
+
+// Windows takes a window out of the "always on top" group on its own in several
+// situations and tells nobody: a full-screen app (a game, a video, a slideshow)
+// demotes every topmost window, and so can locking the session, waking from
+// sleep, a display change or Explorer restarting. Nothing in the app notices —
+// the bubble just ends up behind other windows and looks closed or gone.
+//
+// Asking for it again is one SetWindowPos with SWP_NOACTIVATE: it re-enters the
+// topmost group at the top, and it never takes focus away from what you are
+// doing. Cheap enough to simply repeat on a timer and after every event known
+// to lose it.
+let onTopReasserts = 0;
+let onTopLastReason = null;
+function keepOnTop(reason, hard = false) {
+  if (!win || win.isDestroyed() || quitting) return;
+  try {
+    if (hard) win.setAlwaysOnTop(false);     // forces a real reinsertion
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (hard) win.moveTop();
+    onTopReasserts++;
+    onTopLastReason = reason;
+    if (hard) log('INFO', 'bubble pushed back to the front', { reason });
+  } catch (e) {
+    log('WARN', 'the bubble could not be put back on top', { reason, err: e });
+  }
 }
 
 // ---------- Window ----------
@@ -738,7 +890,7 @@ function createWindow() {
 
   w.setAlwaysOnTop(true, 'screen-saver');
   w.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  w.once('ready-to-show', () => { log('INFO', 'window ready'); w.showInactive(); });
+  w.once('ready-to-show', () => { log('INFO', 'window ready'); w.showInactive(); keepOnTop('window ready', true); });
   wc.on('did-finish-load', () => { log('INFO', 'panel loaded'); pushHistory(); });
 
   w.on('close', (e) => { if (!quitting) e.preventDefault(); });
@@ -879,9 +1031,12 @@ function dragEnd() {
 }
 
 // ---------- Startup / hotkey / tray ----------
+// The name is given explicitly so the registry value under ...\CurrentVersion\Run
+// is called "Clipboard Pro" and not whatever Electron would derive. The
+// uninstaller deletes it by that exact name.
 function applyStartup() {
   if (!app.isPackaged) return;
-  app.setLoginItemSettings({ openAtLogin: !!settings.startWithWindows });
+  app.setLoginItemSettings({ openAtLogin: !!settings.startWithWindows, name: 'Clipboard Pro' });
 }
 
 function toggleFromOutside() {
@@ -927,8 +1082,9 @@ function resetPosition() {
 function buildTray() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png')));
   tray.setToolTip('Clipboard Pro');
+  // Left-clicking the tray icon still opens and closes the panel, so the menu
+  // itself stays down to the four things worth a menu.
   const menu = () => Menu.buildFromTemplate([
-    { label: 'Open / close Clipboard', click: toggleFromOutside },
     { label: 'Reset position (above the clock)', click: resetPosition },
     { type: 'separator' },
     {
@@ -936,11 +1092,6 @@ function buildTray() {
       click: (m) => { settings.startWithWindows = m.checked; saveSettings(); applyStartup(); },
     },
     { label: 'Clear history (keeps pinned)', click: clearUnpinned },
-    { type: 'separator' },
-    { label: 'Save diagnostic report', click: () => saveReport('tray menu') },
-    { label: 'Check why the bubble is not visible', click: () => diagnoseWindow('user asked from the tray', 'WARN') },
-    { label: 'Repair window (keeps its position)', click: () => rebuildWindow('user asked from the tray') },
-    { label: 'Open log folder', click: () => shell.openPath(LOG_DIR) },
     { type: 'separator' },
     { label: 'Quit', click: () => quitApp('tray menu') },
   ]);
@@ -1177,6 +1328,7 @@ app.whenReady().then(() => {
   registerHotkey();
   applyStartup();
   setInterval(pollClipboard, POLL_MS);
+  setInterval(() => keepOnTop('timer'), ON_TOP_MS);
 
   // Ask Windows what it saw, then save the report and tell the user.
   if (previousEndedBadly) {
@@ -1231,16 +1383,22 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', () => {
     sleeping = false;
     log('INFO', 'PC woke up', { memory: memorySnapshot(), window: windowState() });
+    keepOnTop('wake from sleep', true);
     later('wake from sleep', 5000);
   });
   powerMonitor.on('lock-screen', () => log('INFO', 'screen locked'));
-  powerMonitor.on('unlock-screen', () => { log('INFO', 'screen unlocked'); later('unlock'); });
+  powerMonitor.on('unlock-screen', () => {
+    log('INFO', 'screen unlocked');
+    keepOnTop('unlock', true);
+    later('unlock');
+  });
   powerMonitor.on('shutdown', () => { session.sessionEnd = true; writeSession(); log('INFO', 'Windows is shutting down'); });
 
   const onScreenChange = (what) => {
     log('INFO', `screen change: ${what}`, { displays: displayState(), window: windowState() });
     settings.anchor = clampAnchor(anchor());
     applyBounds();
+    keepOnTop(what, true);
     later(what);
   };
   screen.on('display-metrics-changed', () => onScreenChange('metrics changed'));

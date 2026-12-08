@@ -1,7 +1,7 @@
 {
   "name": "clipboard-pro",
   "productName": "Clipboard Pro",
-  "version": "1.0.3",
+  "version": "1.3.0",
   "description": "Clipboard history that lives on your desktop as a floating bubble (like Win+V)",
   "main": "main.js",
   "author": "Noe",
@@ -24,20 +24,23 @@
       "assets/**/*"
     ],
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "win": {
       "icon": "assets/icon.ico",
       "target": [
         "nsis"
-      ],
-      "signAndEditExecutable": false
+      ]
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Clipboard Pro",
+      "uninstallDisplayName": "Clipboard Pro",
+      "include": "build/installer.nsh"
     }
   }
 }
